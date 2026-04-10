@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% block title %}GSTR-2B Records{% endblock %}
+{% block page_title %}GSTR-2B Records{% endblock %}
+
+{% block content %}
+
+{# ── Filter card ────────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4">
+  <div class="card-header py-2 d-flex align-items-center">
+    <i class="bi bi-funnel me-2 text-primary"></i>
+    <strong>Filter</strong>
+  </div>
+  <div class="card-body py-3">
+    <form method="get" action="{{ url_for('gstr2b_records') }}" class="row g-2 align-items-end"
+          id="gstr2bFilterForm">
+      <div class="col-md-4">
+        <label class="form-label form-label-sm mb-1">Company GSTIN</label>
+        <select name="gstin" class="form-select form-select-sm" id="gstinSelect">
+          <option value="">— Select GSTIN —</option>
+          {% for gstin, name in all_gstins.items() %}
+            <option value="{{ gstin }}" {% if gstin == sel_gstin %}selected{% endif %}>
+              {{ gstin }} – {{ name }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label form-label-sm mb-1">Return Period</label>
+        <select name="period" class="form-select form-select-sm" id="periodSelect">
+          <option value="">— All Periods —</option>
+          {% for p in periods %}
+            <option value="{{ p }}" {% if p == sel_period %}selected{% endif %}>
+              {{ p }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <button type="submit" class="btn btn-primary btn-sm w-100">
+          <i class="bi bi-search me-1"></i>Apply
+        </button>
+      </div>
+      <div class="col-md-2">
+        <a href="{{ url_for('gstr2b_records') }}" class="btn btn-outline-secondary btn-sm w-100">
+          <i class="bi bi-x-circle me-1"></i>Clear
+        </a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{# ── Summary cards ───────────────────────────────────────────────────── #}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-primary">{{ inv_totals.count }}</div>
+      <div class="small text-muted">B2B Invoices</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-5 fw-bold text-success">₹{{ "{:,.2f}".format(inv_totals.total) }}</div>
+      <div class="small text-muted">Total Invoice Value</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-warning">{{ cdn_totals.count }}</div>
+      <div class="small text-muted">Credit / Debit Notes</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-5 fw-bold text-danger">₹{{ "{:,.2f}".format(cdn_totals.total) }}</div>
+      <div class="small text-muted">Total Note Value</div>
+    </div>
+  </div>
+</div>
+
+{# ── Tabs ────────────────────────────────────────────────────────────── #}
+<ul class="nav nav-tabs mb-3" id="gstr2bTabs">
+  <li class="nav-item">
+    <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-invoices">
+      <i class="bi bi-receipt me-1"></i>B2B Invoices
+      <span class="badge bg-primary ms-1">{{ inv_totals.count }}</span>
+    </button>
+  </li>
+  <li class="nav-item">
+    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-cdnr">
+      <i class="bi bi-arrow-counterclockwise me-1"></i>Credit / Debit Notes
+      <span class="badge bg-warning text-dark ms-1">{{ cdn_totals.count }}</span>
+    </button>
+  </li>
+</ul>
+
+<div class="tab-content">
+
+  {# ── B2B Invoices tab ────────────────────────────────────────────── #}
+  <div class="tab-pane fade show active" id="tab-invoices">
+    {% if invoices %}
+    <div class="table-responsive">
+      <table class="table table-bordered table-hover table-sm small align-middle mb-0">
+        <thead class="table-dark">
+          <tr>
+            <th class="text-center">#</th>
+            <th>Period</th>
+            <th>Supplier GSTIN</th>
+            <th>Supplier Name</th>
+            <th>Invoice Number</th>
+            <th>Invoice Date</th>
+            <th class="text-center">Type</th>
+            <th class="text-end">Basic Amt</th>
+            <th class="text-end">IGST</th>
+            <th class="text-end">CGST</th>
+            <th class="text-end">SGST</th>
+            <th class="text-end">CESS</th>
+            <th class="text-end fw-bold">Total Value</th>
+            <th class="text-center">ITC</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for inv in invoices %}
+          <tr>
+            <td class="text-center text-muted">{{ loop.index }}</td>
+            <td><span class="badge bg-secondary">{{ inv.ret_period }}</span></td>
+            <td><code class="small">{{ inv.supplier_gstin or '–' }}</code></td>
+            <td>{{ inv.supplier_name or '–' }}</td>
+            <td class="fw-semibold">{{ inv.invoice_number or '–' }}</td>
+            <td>{{ inv.invoice_date or '–' }}</td>
+            <td class="text-center">
+              <span class="badge bg-{{ 'primary' if inv.invoice_type == 'R' else 'secondary' }}">
+                {{ inv.invoice_type or '–' }}
+              </span>
+            </td>
+            <td class="text-end">{{ "{:,.2f}".format(inv.taxable_value or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv.igst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv.cgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv.sgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv.cess or 0) }}</td>
+            <td class="text-end fw-bold">{{ "{:,.2f}".format(inv.total_value or 0) }}</td>
+            <td class="text-center">
+              <span class="badge bg-{{ 'success' if inv.itc_available == 'Y' else 'danger' }}">
+                {{ inv.itc_available or '–' }}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot class="table-secondary fw-bold">
+          <tr>
+            <td colspan="7" class="text-end">TOTAL ({{ inv_totals.count }} records)</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.taxable) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.igst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.cgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.sgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.cess) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(inv_totals.total) }}</td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-5 text-muted">
+      <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+      No GSTR-2B invoices found.
+      {% if not sel_gstin %}Select a GSTIN above to view records.{% endif %}
+      {% if sel_gstin and not sel_period %}Select a period or upload a GSTR-2B JSON file first.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {# ── Credit / Debit Notes tab ────────────────────────────────────── #}
+  <div class="tab-pane fade" id="tab-cdnr">
+    {% if cdnr %}
+    <div class="table-responsive">
+      <table class="table table-bordered table-hover table-sm small align-middle mb-0">
+        <thead class="table-dark">
+          <tr>
+            <th class="text-center">#</th>
+            <th>Period</th>
+            <th>Supplier GSTIN</th>
+            <th>Supplier Name</th>
+            <th>Note Number</th>
+            <th>Note Date</th>
+            <th class="text-center">Type</th>
+            <th class="text-end">Basic Amt</th>
+            <th class="text-end">IGST</th>
+            <th class="text-end">CGST</th>
+            <th class="text-end">SGST</th>
+            <th class="text-end">CESS</th>
+            <th class="text-end fw-bold">Total Value</th>
+            <th class="text-center">ITC</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for nt in cdnr %}
+          <tr>
+            <td class="text-center text-muted">{{ loop.index }}</td>
+            <td><span class="badge bg-secondary">{{ nt.ret_period }}</span></td>
+            <td><code class="small">{{ nt.supplier_gstin or '–' }}</code></td>
+            <td>{{ nt.supplier_name or '–' }}</td>
+            <td class="fw-semibold">{{ nt.note_number or '–' }}</td>
+            <td>{{ nt.note_date or '–' }}</td>
+            <td class="text-center">
+              <span class="badge bg-{{ 'info' if 'C' in (nt.note_type or '') else 'warning text-dark' }}">
+                {{ nt.note_type or '–' }}
+              </span>
+            </td>
+            <td class="text-end">{{ "{:,.2f}".format(nt.taxable_value or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(nt.igst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(nt.cgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(nt.sgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(nt.cess or 0) }}</td>
+            <td class="text-end fw-bold">{{ "{:,.2f}".format(nt.total_value or 0) }}</td>
+            <td class="text-center">
+              <span class="badge bg-{{ 'success' if nt.itc_available == 'Y' else 'danger' }}">
+                {{ nt.itc_available or '–' }}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot class="table-secondary fw-bold">
+          <tr>
+            <td colspan="7" class="text-end">TOTAL ({{ cdn_totals.count }} records)</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.taxable) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.igst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.cgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.sgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.cess) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(cdn_totals.total) }}</td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-5 text-muted">
+      <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+      No credit/debit notes found.
+      {% if not sel_gstin %}Select a GSTIN above to view records.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+</div>{# end tab-content #}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// When GSTIN changes, reload periods via API then resubmit
+document.getElementById('gstinSelect').addEventListener('change', function () {
+  const gstin = this.value;
+  if (!gstin) return;
+  fetch('/api/periods/' + gstin)
+    .then(r => r.json())
+    .then(periods => {
+      const sel = document.getElementById('periodSelect');
+      sel.innerHTML = '<option value="">— All Periods —</option>';
+      periods.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p;
+        opt.textContent = p;
+        sel.appendChild(opt);
+      });
+    });
+});
+</script>
+{% endblock %}

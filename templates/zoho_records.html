@@ -1,0 +1,322 @@
+{% extends "base.html" %}
+{% block title %}Zoho Books Records{% endblock %}
+{% block page_title %}Zoho Books Records{% endblock %}
+
+{% block content %}
+
+{# ── Action bar ──────────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4 border-warning">
+  <div class="card-header bg-warning-subtle py-2 d-flex align-items-center">
+    <i class="bi bi-cloud-download me-2 text-warning"></i>
+    <strong>Fetch Full Bill Details from Zoho Books</strong>
+    <span class="ms-2 text-muted small">— required to populate CGST / SGST / IGST amounts</span>
+  </div>
+  <div class="card-body py-3">
+    <p class="mb-2 small text-muted">
+      The initial fetch stored only summary data (bill totals). Click below to fetch the
+      <strong>full invoice detail</strong> for every bill — this reads each line item and its
+      CGST&nbsp;9% / SGST&nbsp;9% / IGST tax breakdown from Zoho.
+      <strong>~1,247 API calls · approx. 3 minutes.</strong>
+    </p>
+    <div class="d-flex align-items-center gap-3 flex-wrap">
+      <select id="detailOrgSelect" class="form-select form-select-sm" style="max-width:320px">
+        {% for org in zoho_orgs %}
+          <option value="{{ org.org_id }}">{{ org.org_name }} – {{ org.gstin }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-warning btn-sm" id="fetchDetailBtn" onclick="startDetailFetch()">
+        <i class="bi bi-cloud-arrow-down me-1"></i>Fetch Full Bill Details
+      </button>
+    </div>
+    <!-- Progress area -->
+    <div id="detailProgress" class="mt-3" style="display:none">
+      <div class="progress mb-1" style="height:8px">
+        <div class="progress-bar progress-bar-striped progress-bar-animated bg-warning"
+             id="detailProgressBar" style="width:100%"></div>
+      </div>
+      <div id="detailMsg" class="small text-muted"></div>
+    </div>
+    <div id="detailDone" class="mt-2 alert alert-success py-2 small" style="display:none"></div>
+    <div id="detailError" class="mt-2 alert alert-danger py-2 small" style="display:none"></div>
+  </div>
+</div>
+
+{# ── Filter card ────────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4">
+  <div class="card-header py-2 d-flex align-items-center">
+    <i class="bi bi-funnel me-2 text-primary"></i>
+    <strong>Filter</strong>
+  </div>
+  <div class="card-body py-3">
+    <form method="get" action="{{ url_for('zoho_records') }}" class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label form-label-sm mb-1">Company GSTIN</label>
+        <select name="gstin" class="form-select form-select-sm">
+          <option value="">— All GSTINs —</option>
+          {% for org in zoho_orgs %}
+            <option value="{{ org.gstin }}" {% if org.gstin == sel_gstin %}selected{% endif %}>
+              {{ org.gstin }} – {{ org.org_name }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label form-label-sm mb-1">Bill Date From</label>
+        <input type="date" name="date_from" class="form-control form-control-sm"
+               value="{{ sel_date_from }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label form-label-sm mb-1">Bill Date To</label>
+        <input type="date" name="date_to" class="form-control form-control-sm"
+               value="{{ sel_date_to }}">
+      </div>
+      <div class="col-md-2">
+        <button type="submit" class="btn btn-primary btn-sm w-100">
+          <i class="bi bi-search me-1"></i>Apply
+        </button>
+      </div>
+      <div class="col-md-2">
+        <a href="{{ url_for('zoho_records') }}" class="btn btn-outline-secondary btn-sm w-100">
+          <i class="bi bi-x-circle me-1"></i>Clear
+        </a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{# ── Summary cards ───────────────────────────────────────────────────── #}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-primary">{{ bill_totals.count }}</div>
+      <div class="small text-muted">Purchase Bills</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-5 fw-bold text-success">₹{{ "{:,.2f}".format(bill_totals.total) }}</div>
+      <div class="small text-muted">Total Bill Amount</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-warning">{{ credit_totals.count }}</div>
+      <div class="small text-muted">Vendor Credits</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-5 fw-bold text-danger">₹{{ "{:,.2f}".format(credit_totals.total) }}</div>
+      <div class="small text-muted">Total Credit Amount</div>
+    </div>
+  </div>
+</div>
+
+{# ── Tabs ────────────────────────────────────────────────────────────── #}
+<ul class="nav nav-tabs mb-3" id="zohoTabs">
+  <li class="nav-item">
+    <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-bills">
+      <i class="bi bi-receipt me-1"></i>Purchase Bills
+      <span class="badge bg-primary ms-1">{{ bill_totals.count }}</span>
+    </button>
+  </li>
+  <li class="nav-item">
+    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-credits">
+      <i class="bi bi-arrow-counterclockwise me-1"></i>Vendor Credits
+      <span class="badge bg-warning text-dark ms-1">{{ credit_totals.count }}</span>
+    </button>
+  </li>
+</ul>
+
+<div class="tab-content">
+
+  {# ── Purchase Bills tab ─────────────────────────────────────────── #}
+  <div class="tab-pane fade show active" id="tab-bills">
+    {% if bills %}
+    <div class="table-responsive">
+      <table class="table table-bordered table-hover table-sm small align-middle mb-0" id="billsTable">
+        <thead class="table-dark">
+          <tr>
+            <th class="text-center">#</th>
+            <th>Bill Number</th>
+            <th>Bill Date</th>
+            <th>Vendor Name</th>
+            <th>Vendor GSTIN</th>
+            <th class="text-end">Basic Amt</th>
+            <th class="text-end">IGST</th>
+            <th class="text-end">CGST</th>
+            <th class="text-end">SGST</th>
+            <th class="text-end">CESS</th>
+            <th class="text-end fw-bold">Bill Amount</th>
+            <th class="text-center">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for b in bills %}
+          <tr>
+            <td class="text-center text-muted">{{ loop.index }}</td>
+            <td class="fw-semibold">{{ b.bill_number or '–' }}</td>
+            <td>{{ b.bill_date or '–' }}</td>
+            <td>{{ b.vendor_name or '–' }}</td>
+            <td><code class="small">{{ b.vendor_gstin or '–' }}</code></td>
+            <td class="text-end">{{ "{:,.2f}".format(b.taxable_value or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(b.igst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(b.cgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(b.sgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(b.cess or 0) }}</td>
+            <td class="text-end fw-bold">{{ "{:,.2f}".format(b.total_value or 0) }}</td>
+            <td class="text-center">
+              <span class="badge bg-{{ 'success' if b.status == 'paid' else ('secondary' if not b.status else 'info') }} text-{{ 'dark' if b.status == 'open' else 'white' }}">
+                {{ b.status or '–' }}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot class="table-secondary fw-bold">
+          <tr>
+            <td colspan="5" class="text-end">TOTAL ({{ bill_totals.count }} records)</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.taxable) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.igst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.cgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.sgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.cess) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(bill_totals.total) }}</td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-5 text-muted">
+      <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+      No purchase bills found.
+      {% if not sel_gstin %}Select a GSTIN or fetch data from Zoho Books first.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {# ── Vendor Credits tab ─────────────────────────────────────────── #}
+  <div class="tab-pane fade" id="tab-credits">
+    {% if credits %}
+    <div class="table-responsive">
+      <table class="table table-bordered table-hover table-sm small align-middle mb-0" id="creditsTable">
+        <thead class="table-dark">
+          <tr>
+            <th class="text-center">#</th>
+            <th>Credit Number</th>
+            <th>Credit Date</th>
+            <th>Vendor Name</th>
+            <th>Vendor GSTIN</th>
+            <th class="text-end">Basic Amt</th>
+            <th class="text-end">IGST</th>
+            <th class="text-end">CGST</th>
+            <th class="text-end">SGST</th>
+            <th class="text-end">CESS</th>
+            <th class="text-end fw-bold">Credit Amount</th>
+            <th class="text-center">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in credits %}
+          <tr>
+            <td class="text-center text-muted">{{ loop.index }}</td>
+            <td class="fw-semibold">{{ c.credit_number or '–' }}</td>
+            <td>{{ c.credit_date or '–' }}</td>
+            <td>{{ c.vendor_name or '–' }}</td>
+            <td><code class="small">{{ c.vendor_gstin or '–' }}</code></td>
+            <td class="text-end">{{ "{:,.2f}".format(c.taxable_value or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(c.igst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(c.cgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(c.sgst or 0) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(c.cess or 0) }}</td>
+            <td class="text-end fw-bold">{{ "{:,.2f}".format(c.total_value or 0) }}</td>
+            <td class="text-center">
+              <span class="badge bg-info">{{ c.status or '–' }}</span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot class="table-secondary fw-bold">
+          <tr>
+            <td colspan="5" class="text-end">TOTAL ({{ credit_totals.count }} records)</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.taxable) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.igst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.cgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.sgst) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.cess) }}</td>
+            <td class="text-end">{{ "{:,.2f}".format(credit_totals.total) }}</td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center py-5 text-muted">
+      <i class="bi bi-inbox fs-1 d-block mb-2"></i>
+      No vendor credits found.
+    </div>
+    {% endif %}
+  </div>
+
+</div>{# end tab-content #}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let _detailPollTimer = null;
+
+function startDetailFetch() {
+  const orgId = document.getElementById('detailOrgSelect').value;
+  if (!orgId) { alert('Select an organisation first.'); return; }
+
+  document.getElementById('fetchDetailBtn').disabled = true;
+  document.getElementById('detailProgress').style.display = '';
+  document.getElementById('detailDone').style.display    = 'none';
+  document.getElementById('detailError').style.display   = 'none';
+  document.getElementById('detailMsg').textContent = 'Starting…';
+
+  fetch('/data/fetch-bill-details', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({org_id: orgId})
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (!data.success) { showDetailError(data.message); return; }
+    pollDetail(data.task_id);
+  })
+  .catch(err => showDetailError(String(err)));
+}
+
+function pollDetail(taskId) {
+  _detailPollTimer = setInterval(() => {
+    fetch('/api/task-status/' + taskId)
+      .then(r => r.json())
+      .then(t => {
+        document.getElementById('detailMsg').textContent = t.message || '';
+        if (t.status === 'done') {
+          clearInterval(_detailPollTimer);
+          document.getElementById('detailProgress').style.display = 'none';
+          const done = document.getElementById('detailDone');
+          done.style.display = '';
+          done.innerHTML = '<i class="bi bi-check-circle-fill me-1 text-success"></i>' +
+            t.message + ' &nbsp;<a href="" class="fw-semibold">Reload page to see amounts</a>';
+          document.getElementById('fetchDetailBtn').disabled = false;
+        } else if (t.status === 'error') {
+          clearInterval(_detailPollTimer);
+          showDetailError(t.message);
+        }
+      });
+  }, 2000);
+}
+
+function showDetailError(msg) {
+  document.getElementById('detailProgress').style.display = 'none';
+  const el = document.getElementById('detailError');
+  el.style.display = '';
+  el.textContent = 'Error: ' + msg;
+  document.getElementById('fetchDetailBtn').disabled = false;
+}
+</script>
+{% endblock %}

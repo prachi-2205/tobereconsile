@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% block title %}Reconciliation – GST Reco{% endblock %}
+{% block page_title %}Reconciliation{% endblock %}
+
+{% block content %}
+<div class="row g-4">
+
+  <!-- Run new reconciliation -->
+  <div class="col-lg-5">
+    <div class="card border-0 shadow-sm">
+      <div class="card-header fw-semibold">
+        <i class="bi bi-arrow-left-right me-2 text-primary"></i>Run Reconciliation
+      </div>
+      <div class="card-body">
+        <form method="post" action="{{ url_for('run_reconciliation') }}" id="recoForm">
+
+          <div class="mb-3">
+            <label class="form-label">Company GSTIN <span class="text-danger">*</span></label>
+            <select class="form-select" name="company_gstin" id="gstinSelect" required
+                    onchange="loadPeriods(this.value)">
+              <option value="">— Select GSTIN —</option>
+              {% for g in gst_gstins %}
+              <option value="{{ g.gstin }}">{{ g.gstin }} – {{ g.trade_name or '' }}</option>
+              {% endfor %}
+              {% for o in zoho_orgs %}
+                {% if o.gstin %}
+                <option value="{{ o.gstin }}">{{ o.gstin }} – {{ o.org_name }}</option>
+                {% endif %}
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label">GSTR-2B Period <span class="text-danger">*</span></label>
+            <select class="form-select" name="ret_period" id="periodSelect" required>
+              <option value="">— Select period —</option>
+            </select>
+            <div class="form-text" id="periodHelp">Select a GSTIN first to see available periods.</div>
+          </div>
+
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label">Books Date From</label>
+              <input type="date" class="form-control" name="date_from">
+            </div>
+            <div class="col-6">
+              <label class="form-label">Books Date To</label>
+              <input type="date" class="form-control" name="date_to">
+            </div>
+          </div>
+          <div class="form-text mb-3">
+            Leave dates blank to include all Zoho Books data for the GSTIN.
+          </div>
+
+          <div class="alert alert-light border small mb-3">
+            <strong>Matching logic:</strong>
+            <ol class="mb-0 ps-3 mt-1">
+              <li>Exact GSTIN + Invoice Number match</li>
+              <li>Fuzzy invoice number match (≥ 85% similarity)</li>
+              <li>Value + Date proximity match</li>
+              <li>Remaining flagged as Missing in 2B / Missing in Books</li>
+            </ol>
+          </div>
+
+          <button type="submit" class="btn btn-primary w-100" id="recoBtn">
+            <i class="bi bi-play-circle me-1"></i>Run Reconciliation
+          </button>
+        </form>
+
+        <!-- Progress -->
+        <div id="recoProgressCard" class="mt-3 d-none">
+          <div class="d-flex align-items-center gap-3 bg-light rounded p-3">
+            <div class="spinner-border spinner-border-sm text-primary"></div>
+            <div id="recoProgressMsg" class="small text-muted">Processing…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Previous runs -->
+  <div class="col-lg-7">
+    <div class="card border-0 shadow-sm">
+      <div class="card-header fw-semibold">
+        <i class="bi bi-clock-history me-2 text-warning"></i>Reconciliation History
+      </div>
+      <div class="card-body p-0">
+        {% if recon_runs %}
+        <div class="table-responsive">
+          <table class="table table-hover table-sm mb-0">
+            <thead class="table-light">
+              <tr>
+                <th>#</th>
+                <th>GSTIN</th>
+                <th>Period</th>
+                <th class="text-success">Matched</th>
+                <th class="text-warning">Missing 2B</th>
+                <th class="text-info">Missing Books</th>
+                <th class="text-danger">Mismatch</th>
+                <th>Run At</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in recon_runs %}
+              <tr>
+                <td>{{ r.id }}</td>
+                <td><code class="small">{{ r.company_gstin }}</code></td>
+                <td>
+                  <span class="badge bg-secondary-subtle text-secondary">{{ r.ret_period }}</span>
+                </td>
+                <td><span class="badge bg-success">{{ r.matched }}</span></td>
+                <td><span class="badge bg-warning text-dark">{{ r.missing_in_2b }}</span></td>
+                <td><span class="badge bg-info text-dark">{{ r.missing_in_books }}</span></td>
+                <td><span class="badge bg-danger">{{ r.mismatched }}</span></td>
+                <td><small class="text-muted">{{ r.created_at[:16] }}</small></td>
+                <td class="text-nowrap">
+                  <a href="{{ url_for('view_report', run_id=r.id) }}"
+                     class="btn btn-xs btn-outline-secondary me-1">
+                    <i class="bi bi-eye"></i>
+                  </a>
+                  <a href="{{ url_for('export_report', run_id=r.id) }}"
+                     class="btn btn-xs btn-outline-success">
+                    <i class="bi bi-file-earmark-excel"></i>
+                  </a>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <div class="p-4 text-center text-muted">
+          <i class="bi bi-inbox fs-3 d-block mb-2"></i>
+          No reconciliation runs yet.
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+const periodsMap = {{ periods_map | safe }};
+
+function loadPeriods(gstin) {
+  const sel  = document.getElementById("periodSelect");
+  const help = document.getElementById("periodHelp");
+  sel.innerHTML = '<option value="">— Select period —</option>';
+
+  const periods = periodsMap[gstin] || [];
+  if (!periods.length) {
+    help.textContent = "No GSTR-2B data uploaded for this GSTIN yet.";
+    return;
+  }
+  help.textContent = `${periods.length} period(s) available.`;
+  periods.forEach(p => {
+    const opt = document.createElement("option");
+    opt.value = p;
+    // Format MMYYYY → readable
+    try {
+      const d = new Date(p.slice(2,6), p.slice(0,2)-1, 1);
+      opt.textContent = d.toLocaleString('en-IN', {month:'long', year:'numeric'}) + ` (${p})`;
+    } catch(e) {
+      opt.textContent = p;
+    }
+    sel.appendChild(opt);
+  });
+}
+
+// Show progress if task was started
+const recoTaskId = "{{ session.get('last_recon_task', '') }}";
+if (recoTaskId) {
+  document.getElementById("recoProgressCard").classList.remove("d-none");
+  document.getElementById("recoProgressMsg").textContent = "Reconciliation in progress…";
+  pollTask(recoTaskId, function(task) {
+    if (task.status === "done") {
+      window.location.reload();
+    } else if (task.status === "error") {
+      document.getElementById("recoProgressCard").classList.add("d-none");
+      alert("Reconciliation failed: " + task.message);
+    } else {
+      document.getElementById("recoProgressMsg").textContent = task.message;
+    }
+  });
+}
+
+document.getElementById("recoForm").addEventListener("submit", function() {
+  document.getElementById("recoProgressCard").classList.remove("d-none");
+  document.getElementById("recoBtn").disabled = true;
+  document.getElementById("recoBtn").innerHTML =
+    '<span class="spinner-border spinner-border-sm me-1"></span> Running…';
+});
+</script>
+{% endblock %}

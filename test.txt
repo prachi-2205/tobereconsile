@@ -1,0 +1,12 @@
+How to Start
+Install Python from python.org — check "Add to PATH"
+Double-click run.bat — it creates a virtual environment, installs all dependencies, and starts the server
+Open http://127.0.0.1:5000 in your browser
+Go to Settings → click "Import from Environment Variables" (your env file credentials are already there)
+Add your GSTIN under GST Registrations
+Go to Fetch / Upload Data → fetch Zoho data + upload GSTR-2B JSON
+Go to Reconciliation → run it → download Excel
+
+
+
+http://127.0.0.1:5000/oauth/callback?code=1000.20e504fa0b53db5f664e53a9342acd5c.ffbf7bdf6371dfc63df0371ce2dbace8&location=in&accounts-server=https%3A%2F%2Faccounts.zoho.in

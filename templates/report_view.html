@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+{% block title %}Report #{{ run.id }} – GST Reconciliation{% endblock %}
+{% block page_title %}Reconciliation Report #{{ run.id }}{% endblock %}
+
+{% block content %}
+<!-- Summary cards -->
+<div class="row g-3 mb-4">
+  <div class="col-auto">
+    <div class="card border-0 bg-light">
+      <div class="card-body py-2 px-3">
+        <small class="text-muted d-block">Company GSTIN</small>
+        <code class="fw-bold">{{ run.company_gstin }}</code>
+      </div>
+    </div>
+  </div>
+  <div class="col-auto">
+    <div class="card border-0 bg-light">
+      <div class="card-body py-2 px-3">
+        <small class="text-muted d-block">Period</small>
+        <span class="fw-bold">{{ run.ret_period }}</span>
+      </div>
+    </div>
+  </div>
+  {% for label, key, cls in [
+      ('Matched', 'matched', 'success'),
+      ('Missing in GSTR-2B', 'missing_in_2b', 'warning'),
+      ('Missing in Books', 'missing_in_books', 'info'),
+      ('Mismatched', 'mismatched', 'danger')
+  ] %}
+  <div class="col-auto">
+    <div class="card border-0 bg-{{ cls }}-subtle">
+      <div class="card-body py-2 px-3">
+        <small class="text-{{ cls }} d-block">{{ label }}</small>
+        <span class="fw-bold text-{{ cls }} fs-5">{{ run[key] }}</span>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  <div class="col-auto ms-auto">
+    <a href="{{ url_for('export_report', run_id=run.id) }}" class="btn btn-success">
+      <i class="bi bi-file-earmark-excel me-1"></i>Download Excel
+    </a>
+    <a href="{{ url_for('reports_page') }}" class="btn btn-outline-secondary ms-2">
+      <i class="bi bi-arrow-left me-1"></i>Back
+    </a>
+  </div>
+</div>
+
+<!-- Tab navigation -->
+<ul class="nav nav-tabs mb-3">
+  <li class="nav-item">
+    <a class="nav-link active" data-bs-toggle="tab" href="#inv-tab">
+      Invoices <span class="badge bg-secondary ms-1">{{ invoices | length }}</span>
+    </a>
+  </li>
+  <li class="nav-item">
+    <a class="nav-link" data-bs-toggle="tab" href="#cdn-tab">
+      Credit Notes <span class="badge bg-secondary ms-1">{{ credit_notes | length }}</span>
+    </a>
+  </li>
+</ul>
+
+<div class="tab-content">
+  {% for tab_id, tab_rows in [('inv-tab', invoices), ('cdn-tab', credit_notes)] %}
+  <div class="tab-pane fade {% if loop.first %}show active{% endif %}" id="{{ tab_id }}">
+    {% if tab_rows %}
+    <!-- Status filter pills -->
+    <div class="mb-2 d-flex flex-wrap gap-1">
+      <button class="btn btn-xs btn-outline-secondary filter-btn active" data-filter="all">All</button>
+      {% set statuses = tab_rows | map(attribute='status') | unique | list %}
+      {% for s in statuses %}
+      <button class="btn btn-xs btn-outline-secondary filter-btn" data-filter="{{ s }}">{{ s }}</button>
+      {% endfor %}
+    </div>
+
+    <div class="table-responsive reco-table-wrap">
+      <table class="table table-sm table-hover mb-0 reco-table" style="font-size: .78rem;">
+        <thead class="table-dark sticky-top">
+          <tr>
+            <th>S.No</th>
+            <th>GSTIN</th>
+            <th>Party Name</th>
+            <th>Books Inv No.</th>
+            <th>Books Date</th>
+            <th class="text-end">Books Taxable</th>
+            <th class="text-end">Books IGST</th>
+            <th class="text-end">Books CGST</th>
+            <th class="text-end">Books SGST</th>
+            <th class="text-end">Books Total</th>
+            <th>2B Inv No.</th>
+            <th>2B Date</th>
+            <th class="text-end">2B Taxable</th>
+            <th class="text-end">2B IGST</th>
+            <th class="text-end">2B CGST</th>
+            <th class="text-end">2B SGST</th>
+            <th class="text-end">2B Total</th>
+            <th class="text-end diff-col">Diff Taxable</th>
+            <th class="text-end diff-col">Diff IGST</th>
+            <th class="text-end diff-col">Diff CGST</th>
+            <th class="text-end diff-col">Diff SGST</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in tab_rows %}
+          {% set status_class = {
+            'Matched': 'row-matched',
+            'Matched (Rounding)': 'row-matched',
+            'Value Mismatch': 'row-mismatch',
+            'Invoice No. Mismatch': 'row-mismatch',
+            'Missing in GSTR-2B': 'row-missing-2b',
+            'Missing in Books': 'row-missing-books',
+            'Partial Match': 'row-partial',
+          }.get(r.status, '') %}
+          <tr class="reco-row {{ status_class }}" data-status="{{ r.status }}">
+            <td>{{ r.serial_no }}</td>
+            <td><code style="font-size:.7rem">{{ r.supplier_gstin }}</code></td>
+            <td class="text-truncate" style="max-width:130px" title="{{ r.supplier_name }}">{{ r.supplier_name or '—' }}</td>
+            <td>{{ r.books_invoice_no or '—' }}</td>
+            <td class="text-nowrap">{{ r.books_invoice_date or '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.books_taxable_value) if r.books_taxable_value is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.books_igst) if r.books_igst is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.books_cgst) if r.books_cgst is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.books_sgst) if r.books_sgst is not none else '—' }}</td>
+            <td class="text-end fw-medium">{{ '%.2f'|format(r.books_total_value) if r.books_total_value is not none else '—' }}</td>
+            <td>{{ r.gstr2b_invoice_no or '—' }}</td>
+            <td class="text-nowrap">{{ r.gstr2b_invoice_date or '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.gstr2b_taxable_value) if r.gstr2b_taxable_value is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.gstr2b_igst) if r.gstr2b_igst is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.gstr2b_cgst) if r.gstr2b_cgst is not none else '—' }}</td>
+            <td class="text-end">{{ '%.2f'|format(r.gstr2b_sgst) if r.gstr2b_sgst is not none else '—' }}</td>
+            <td class="text-end fw-medium">{{ '%.2f'|format(r.gstr2b_total_value) if r.gstr2b_total_value is not none else '—' }}</td>
+            <td class="text-end diff-col {% if r.diff_taxable_value and r.diff_taxable_value|abs > 0.01 %}text-danger fw-bold{% endif %}">
+              {{ '%.2f'|format(r.diff_taxable_value) if r.diff_taxable_value is not none else '—' }}
+            </td>
+            <td class="text-end diff-col {% if r.diff_igst and r.diff_igst|abs > 0.01 %}text-danger{% endif %}">
+              {{ '%.2f'|format(r.diff_igst) if r.diff_igst is not none else '—' }}
+            </td>
+            <td class="text-end diff-col {% if r.diff_cgst and r.diff_cgst|abs > 0.01 %}text-danger{% endif %}">
+              {{ '%.2f'|format(r.diff_cgst) if r.diff_cgst is not none else '—' }}
+            </td>
+            <td class="text-end diff-col {% if r.diff_sgst and r.diff_sgst|abs > 0.01 %}text-danger{% endif %}">
+              {{ '%.2f'|format(r.diff_sgst) if r.diff_sgst is not none else '—' }}
+            </td>
+            <td>
+              {% set badge_map = {
+                'Matched': 'success',
+                'Matched (Rounding)': 'success',
+                'Value Mismatch': 'danger',
+                'Invoice No. Mismatch': 'warning',
+                'Missing in GSTR-2B': 'warning',
+                'Missing in Books': 'info',
+                'Partial Match': 'secondary',
+              } %}
+              <span class="badge bg-{{ badge_map.get(r.status, 'secondary') }}-subtle text-{{ badge_map.get(r.status, 'secondary') }} text-nowrap">
+                {{ r.status }}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="text-center text-muted py-4">No records.</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// Status filter buttons
+document.querySelectorAll(".filter-btn").forEach(btn => {
+  btn.addEventListener("click", function() {
+    const filter = this.dataset.filter;
+    const container = this.closest(".tab-pane");
+    container.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+    this.classList.add("active");
+    container.querySelectorAll(".reco-row").forEach(row => {
+      if (filter === "all" || row.dataset.status === filter) {
+        row.style.display = "";
+      } else {
+        row.style.display = "none";
+      }
+    });
+  });
+});
+</script>
+{% endblock %}

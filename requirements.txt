@@ -1,0 +1,12 @@
+Flask==3.0.3
+requests==2.31.0
+pandas==2.2.1
+openpyxl==3.1.2
+xlsxwriter==3.2.0
+cryptography==42.0.5
+python-dotenv==1.0.1
+SQLAlchemy==2.0.29
+thefuzz==0.22.1
+python-Levenshtein==0.25.1
+pytz==2024.1
+Werkzeug==3.0.2

@@ -1,0 +1,401 @@
+{% extends "base.html" %}
+{% block title %}Vendor Insights{% endblock %}
+{% block page_title %}Vendor GST Compliance Dashboard{% endblock %}
+
+{% block content %}
+
+{# ── API Key setup (if not configured) ─────────────────────────────────── #}
+{% if not api_key_set %}
+<div class="alert alert-warning d-flex align-items-start gap-3 mb-4">
+  <i class="bi bi-key-fill fs-4 mt-1"></i>
+  <div class="flex-grow-1">
+    <strong>gstincheck.co.in API Key Required</strong><br>
+    <small class="text-muted">Get your free/paid API key from gstincheck.co.in, then enter it below to enable live GST status and return filing checks.</small>
+    <form method="post" action="{{ url_for('vi_save_api_key') }}" class="mt-2 d-flex gap-2">
+      <input type="text" name="api_key" class="form-control form-control-sm" placeholder="Your gstincheck.co.in API key" style="max-width:340px">
+      <button type="submit" class="btn btn-warning btn-sm">Save Key</button>
+    </form>
+  </div>
+</div>
+{% else %}
+<div class="alert alert-success-subtle border-0 d-flex align-items-center gap-2 mb-3 py-2" style="background:#f0fdf4;border-left:3px solid #22c55e !important;">
+  <i class="bi bi-check-circle-fill text-success"></i>
+  <span class="small">API key configured. <a href="#" data-bs-toggle="modal" data-bs-target="#changeKeyModal" class="small">Change key</a></span>
+</div>
+{% endif %}
+
+{# ── Filters ─────────────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4">
+  <div class="card-header py-2 d-flex align-items-center">
+    <i class="bi bi-funnel me-2 text-primary"></i><strong>Filter</strong>
+  </div>
+  <div class="card-body py-3">
+    <form method="get" action="{{ url_for('vendor_insights') }}" class="row g-2 align-items-end">
+      <div class="col-md-4">
+        <label class="form-label form-label-sm mb-1">Company GSTIN</label>
+        <select name="gstin" class="form-select form-select-sm">
+          <option value="">— All Companies —</option>
+          {% for org in zoho_orgs %}
+            <option value="{{ org.gstin }}" {% if org.gstin == sel_gstin %}selected{% endif %}>
+              {{ org.gstin }} – {{ org.org_name }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <button type="submit" class="btn btn-primary btn-sm w-100">
+          <i class="bi bi-search me-1"></i>Apply
+        </button>
+      </div>
+      <div class="col-md-2">
+        <a href="{{ url_for('vendor_insights') }}" class="btn btn-outline-secondary btn-sm w-100">
+          <i class="bi bi-x-circle me-1"></i>Clear
+        </a>
+      </div>
+    </form>
+  </div>
+</div>
+
+{# ── Summary Cards ────────────────────────────────────────────────────── #}
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-primary">{{ summary.total }}</div>
+      <div class="small text-muted">Total Vendors</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-success">{{ summary.compliant }}</div>
+      <div class="small text-muted">Compliant</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-warning">{{ summary.warning }}</div>
+      <div class="small text-muted">Warnings</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-danger">{{ summary.danger }}</div>
+      <div class="small text-muted">Non-Compliant</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold" style="color:#f97316;">{{ summary.suspended }}</div>
+      <div class="small text-muted">Suspended</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-4 fw-bold text-secondary">{{ summary.not_checked }}</div>
+      <div class="small text-muted">Not Checked</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-2">
+    <div class="card border-0 shadow-sm text-center py-3">
+      <div class="fs-5 fw-bold text-info">
+        {% if scheduled_jobs %}
+          {{ scheduled_jobs[0].next_run }}
+        {% else %}—{% endif %}
+      </div>
+      <div class="small text-muted">Next Auto-Check</div>
+    </div>
+  </div>
+</div>
+
+{# ── Action Buttons ───────────────────────────────────────────────────── #}
+<div class="card shadow-sm mb-4 border-primary">
+  <div class="card-header bg-primary-subtle py-2 d-flex align-items-center">
+    <i class="bi bi-play-circle me-2 text-primary"></i>
+    <strong>Run Compliance Checks</strong>
+    <span class="ms-2 text-muted small">— triggers live API calls for all vendors</span>
+  </div>
+  <div class="card-body py-3">
+    <div class="d-flex flex-wrap gap-3 align-items-start">
+
+      {# GST Status Check #}
+      <div>
+        <div class="fw-semibold small mb-1">
+          <i class="bi bi-shield-check text-primary me-1"></i>GST Status Verification
+        </div>
+        <div class="text-muted small mb-2">Verify GSTIN active/cancelled/suspended via API</div>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <button class="btn btn-primary btn-sm" id="btnGstStatus" onclick="runCheck('gst-status')">
+            <i class="bi bi-cloud-check me-1"></i>Check GST Status
+          </button>
+          <div class="form-check form-check-inline mb-0">
+            <input class="form-check-input" type="checkbox" id="forceRefresh" value="1">
+            <label class="form-check-label small" for="forceRefresh">Force refresh (ignore cache)</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="vr d-none d-md-block"></div>
+
+      {# Return Filing Check #}
+      <div>
+        <div class="fw-semibold small mb-1">
+          <i class="bi bi-calendar-check text-success me-1"></i>Return Filing Verification
+        </div>
+        <div class="text-muted small mb-2">Check GSTR1 &amp; GSTR3B filing for last 6 months</div>
+        <button class="btn btn-success btn-sm" id="btnReturns" onclick="runCheck('return-filing')">
+          <i class="bi bi-calendar2-check me-1"></i>Check Return Filing
+        </button>
+      </div>
+
+    </div>
+
+    {# Progress #}
+    <div id="checkProgress" class="mt-3" style="display:none">
+      <div class="progress mb-1" style="height:8px">
+        <div class="progress-bar progress-bar-striped progress-bar-animated"
+             id="checkProgressBar" style="width:100%"></div>
+      </div>
+      <div id="checkMsg" class="small text-muted mt-1"></div>
+    </div>
+    <div id="checkDone"  class="mt-2 alert alert-success py-2 small" style="display:none"></div>
+    <div id="checkError" class="mt-2 alert alert-danger  py-2 small" style="display:none"></div>
+  </div>
+</div>
+
+{# ── Scheduler Info ───────────────────────────────────────────────────── #}
+{% if scheduled_jobs %}
+<div class="alert alert-info py-2 small d-flex gap-2 align-items-center mb-4">
+  <i class="bi bi-clock-history"></i>
+  <span>
+    <strong>Automated Schedule:</strong>
+    GST Status check runs daily at 12:00 AM &nbsp;|&nbsp;
+    Return Filing check runs on 10th &amp; 20th of every month at 9:00 AM.
+    &nbsp; Next runs:
+    {% for j in scheduled_jobs %}
+      <strong>{{ j.id | replace('_',' ') }}</strong> → {{ j.next_run }}{% if not loop.last %},{% endif %}
+    {% endfor %}
+  </span>
+</div>
+{% endif %}
+
+{# ── Compliance Table ─────────────────────────────────────────────────── #}
+{% if dashboard %}
+<div class="card shadow-sm mb-4">
+  <div class="card-header py-2 d-flex align-items-center justify-content-between">
+    <div>
+      <i class="bi bi-table me-2 text-primary"></i>
+      <strong>Vendor GST Compliance Dashboard</strong>
+      <span class="badge bg-primary ms-2">{{ dashboard|length }} vendors</span>
+    </div>
+    <div class="d-flex gap-2">
+      <input type="text" id="tableSearch" class="form-control form-control-sm"
+             placeholder="Search vendor…" style="max-width:200px"
+             oninput="filterTable(this.value)">
+      <select id="statusFilter" class="form-select form-select-sm" style="max-width:160px"
+              onchange="filterTable(document.getElementById('tableSearch').value)">
+        <option value="">All GST Status</option>
+        <option value="active">Active</option>
+        <option value="cancelled">Cancelled</option>
+        <option value="suspended">Suspended</option>
+        <option value="not available">Not Available</option>
+        <option value="not checked">Not Checked</option>
+      </select>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-bordered table-hover table-sm small align-middle mb-0" id="insightTable">
+      <thead class="table-dark">
+        <tr>
+          <th class="text-center">#</th>
+          <th>Vendor Name</th>
+          <th>Vendor ID</th>
+          <th>GSTIN</th>
+          <th>GST Status</th>
+          <th>Legal Name (API)</th>
+          <th>Trade Name</th>
+          <th>GST Type</th>
+          <th>Return Filing</th>
+          <th>Pending Months</th>
+          <th>Last GST Check</th>
+          <th>Last Return Check</th>
+          <th>Bills</th>
+          <th class="text-end">Total (₹)</th>
+          <th class="text-center">Warning</th>
+        </tr>
+      </thead>
+      <tbody id="insightBody">
+        {% for d in dashboard %}
+        <tr data-warn="{{ d.warning }}" data-name="{{ d.vendor_name|lower }}" data-gstin="{{ d.vendor_gstin|lower }}" data-gststatus="{{ d.gst_status|lower }}">
+          <td class="text-center text-muted">{{ loop.index }}</td>
+          <td class="fw-semibold">{{ d.vendor_name }}</td>
+          <td class="text-muted small">{{ d.vendor_id }}</td>
+          <td><code class="small">{{ d.vendor_gstin }}</code></td>
+          <td>
+            {% if d.gst_status == 'Active' %}
+              <span class="badge bg-success">Active</span>
+            {% elif d.gst_status in ('Cancelled', 'Inactive') %}
+              <span class="badge bg-danger">Cancelled</span>
+            {% elif d.gst_status == 'Suspended' %}
+              <span class="badge bg-warning text-dark">Suspended</span>
+            {% elif d.gst_status == 'Not Available' %}
+              <span class="badge bg-secondary">Not Available</span>
+            {% elif d.gst_status == 'Not Checked' %}
+              <span class="badge bg-light text-dark border">Not Checked</span>
+            {% else %}
+              <span class="badge bg-secondary">{{ d.gst_status }}</span>
+            {% endif %}
+          </td>
+          <td>{{ d.legal_name }}</td>
+          <td class="text-muted">{{ d.trade_name }}</td>
+          <td class="text-muted small">{{ d.gst_type }}</td>
+          <td>
+            {% if d.pending_months == '—' and d.last_return_check != '—' %}
+              <span class="badge bg-success">All Filed</span>
+            {% elif d.pending_months == '—' %}
+              <span class="badge bg-light text-dark border">Not Checked</span>
+            {% else %}
+              <span class="badge bg-danger">Pending</span>
+            {% endif %}
+          </td>
+          <td class="text-muted small" style="max-width:180px;word-break:break-word">{{ d.pending_months }}</td>
+          <td class="text-muted small">{{ d.last_gst_check[:16] if d.last_gst_check != '—' else '—' }}</td>
+          <td class="text-muted small">{{ d.last_return_check[:16] if d.last_return_check != '—' else '—' }}</td>
+          <td class="text-center">{{ d.bill_count }}</td>
+          <td class="text-end">{{ "{:,.0f}".format(d.total_amount) }}</td>
+          <td class="text-center">
+            {% if d.warn_level == 'success' %}
+              <span class="badge bg-success"><i class="bi bi-check-circle me-1"></i>{{ d.warning }}</span>
+            {% elif d.warn_level == 'warning' %}
+              <span class="badge bg-warning text-dark"><i class="bi bi-exclamation-triangle me-1"></i>{{ d.warning }}</span>
+            {% elif d.warn_level == 'danger' %}
+              <span class="badge bg-danger"><i class="bi bi-x-circle me-1"></i>{{ d.warning }}</span>
+            {% else %}
+              <span class="badge bg-secondary">{{ d.warning }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="text-center py-5 text-muted">
+  <i class="bi bi-people fs-1 d-block mb-2"></i>
+  No vendor data found.
+  {% if not sel_gstin %}Fetch Zoho Books data first, or select a Company GSTIN.{% endif %}
+</div>
+{% endif %}
+
+{# ── Change API Key Modal ──────────────────────────────────────────────── #}
+<div class="modal fade" id="changeKeyModal" tabindex="-1">
+  <div class="modal-dialog modal-sm">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">Update API Key</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <form method="post" action="{{ url_for('vi_save_api_key') }}">
+        <div class="modal-body">
+          <input type="text" name="api_key" class="form-control form-control-sm"
+                 placeholder="New gstincheck.co.in API key">
+        </div>
+        <div class="modal-footer py-2">
+          <button type="submit" class="btn btn-primary btn-sm">Save</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let _pollTimer = null;
+
+function runCheck(type) {
+  const endpoint = type === 'gst-status'
+    ? '/vendor-insights/check-gst-status'
+    : '/vendor-insights/check-return-filing';
+
+  const gstin = '{{ sel_gstin }}';
+  const force = type === 'gst-status'
+    ? document.getElementById('forceRefresh').checked
+    : false;
+
+  document.getElementById('btnGstStatus').disabled = true;
+  document.getElementById('btnReturns').disabled   = true;
+  document.getElementById('checkProgress').style.display = '';
+  document.getElementById('checkDone').style.display     = 'none';
+  document.getElementById('checkError').style.display    = 'none';
+
+  const bar = document.getElementById('checkProgressBar');
+  bar.className = 'progress-bar progress-bar-striped progress-bar-animated ' +
+    (type === 'gst-status' ? 'bg-primary' : 'bg-success');
+
+  document.getElementById('checkMsg').textContent = 'Connecting to API…';
+
+  fetch(endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({company_gstin: gstin, force: force}),
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (!data.success) { showCheckError(data.message || 'Start failed'); return; }
+    pollCheck(data.task_id);
+  })
+  .catch(err => showCheckError(String(err)));
+}
+
+function pollCheck(taskId) {
+  _pollTimer = setInterval(() => {
+    fetch('/api/task-status/' + taskId)
+      .then(r => r.json())
+      .then(t => {
+        document.getElementById('checkMsg').textContent = t.message || '';
+        if (t.status === 'done') {
+          clearInterval(_pollTimer);
+          document.getElementById('checkProgress').style.display = 'none';
+          const done = document.getElementById('checkDone');
+          done.style.display = '';
+          done.innerHTML = '<i class="bi bi-check-circle-fill me-1 text-success"></i>' +
+            t.message + ' &nbsp;<a href="" class="fw-semibold">Reload to see results</a>';
+          document.getElementById('btnGstStatus').disabled = false;
+          document.getElementById('btnReturns').disabled   = false;
+        } else if (t.status === 'error') {
+          clearInterval(_pollTimer);
+          showCheckError(t.message);
+        }
+      })
+      .catch(() => {});
+  }, 2000);
+}
+
+function showCheckError(msg) {
+  document.getElementById('checkProgress').style.display = 'none';
+  const el = document.getElementById('checkError');
+  el.style.display = '';
+  el.textContent   = 'Error: ' + msg;
+  document.getElementById('btnGstStatus').disabled = false;
+  document.getElementById('btnReturns').disabled   = false;
+}
+
+function filterTable(query) {
+  const q      = query.toLowerCase();
+  const filter = document.getElementById('statusFilter').value.toLowerCase();
+  const rows   = document.querySelectorAll('#insightBody tr');
+  rows.forEach(row => {
+    const name      = row.dataset.name      || '';
+    const gstin     = row.dataset.gstin     || '';
+    const gststatus = (row.dataset.gststatus || '').toLowerCase();
+
+    const matchQ = !q || name.includes(q) || gstin.includes(q);
+    const matchF = !filter || gststatus.includes(filter);
+
+    row.style.display = (matchQ && matchF) ? '' : 'none';
+  });
+}
+</script>
+{% endblock %}

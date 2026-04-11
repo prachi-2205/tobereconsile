@@ -3,102 +3,164 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}GST Reconciliation{% endblock %}</title>
+  <title>{% block title %}GST Reconciliation – DevX{% endblock %}</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
 
-<!-- Sidebar -->
-<div class="d-flex" id="wrapper">
-  <nav id="sidebar" class="sidebar">
-    <div class="sidebar-header d-flex align-items-center px-3 py-3">
-      <i class="bi bi-receipt-cutoff me-2 fs-4 text-warning"></i>
-      <div>
-        <div class="fw-bold text-white lh-1">GST Reconciliation</div>
-        <small class="text-white-50">GSTR-2B vs Zoho Books</small>
+<div id="wrapper">
+
+  <!-- ════════════════════════════════════════
+       SIDEBAR
+  ════════════════════════════════════════ -->
+  <nav id="sidebar">
+
+    <!-- Logo -->
+    <a href="{{ url_for('index') }}" class="sidebar-header text-decoration-none">
+      <img src="{{ url_for('static', filename='img/devx-logo.png') }}"
+           alt="DevX" class="logo-img"
+           onerror="this.style.display='none'; document.getElementById('logoFb').style.display='block';">
+      <!-- Text fallback (shown only if image file is missing) -->
+      <div id="logoFb" style="display:none;">
+        <div style="font-size:1.6rem;font-weight:800;letter-spacing:-.04em;color:#101828;line-height:1;">
+          DEV<span style="color:#3DB87A;">X</span>
+        </div>
+        <div style="font-size:.65rem;color:#6B7280;font-style:italic;letter-spacing:.02em;margin-top:2px;">
+          accelerating innovation
+        </div>
+      </div>
+    </a>
+
+    <!-- Navigation -->
+    <div class="sidebar-nav">
+      <ul class="nav flex-column">
+
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}"
+             href="{{ url_for('index') }}">
+            <i class="bi bi-speedometer2"></i>
+            <span class="nav-text">Dashboard</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}"
+             href="{{ url_for('settings') }}">
+            <i class="bi bi-gear"></i>
+            <span class="nav-text">Settings &amp; Credentials</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'data_page' %}active{% endif %}"
+             href="{{ url_for('data_page') }}">
+            <i class="bi bi-cloud-download"></i>
+            <span class="nav-text">Fetch / Upload Data</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'reconcile_page' %}active{% endif %}"
+             href="{{ url_for('reconcile_page') }}">
+            <i class="bi bi-arrow-left-right"></i>
+            <span class="nav-text">Reconciliation</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint in ('reports_page','view_report') %}active{% endif %}"
+             href="{{ url_for('reports_page') }}">
+            <i class="bi bi-file-earmark-spreadsheet"></i>
+            <span class="nav-text">Reports &amp; Export</span>
+          </a>
+        </li>
+
+        <!-- Source Records -->
+        <div class="nav-section-label">Source Records</div>
+
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'zoho_records' %}active{% endif %}"
+             href="{{ url_for('zoho_records') }}">
+            <i class="bi bi-table"></i>
+            <span class="nav-text">Zoho Books Records</span>
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'gstr2b_records' %}active{% endif %}"
+             href="{{ url_for('gstr2b_records') }}">
+            <i class="bi bi-file-earmark-text"></i>
+            <span class="nav-text">GSTR-2B Records</span>
+          </a>
+        </li>
+
+        <!-- Compliance -->
+        <div class="nav-section-label">Compliance</div>
+
+        <li class="nav-item">
+          <a class="nav-link {% if request.endpoint == 'vendor_insights' %}active{% endif %}"
+             href="{{ url_for('vendor_insights') }}">
+            <i class="bi bi-shield-check"></i>
+            <span class="nav-text">Vendor Insights</span>
+          </a>
+        </li>
+
+      </ul>
+    </div>
+
+    <!-- Footer / user info -->
+    <div class="sidebar-footer">
+      <div class="sidebar-avatar">DX</div>
+      <div class="sidebar-footer-text">
+        <div class="sf-name">DevX Portal</div>
+        <div class="sf-sub">GST Reco · v1.0</div>
       </div>
     </div>
-    <ul class="nav flex-column px-2 mt-2">
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}"
-           href="{{ url_for('index') }}">
-          <i class="bi bi-speedometer2 me-2"></i>Dashboard
-        </a>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}"
-           href="{{ url_for('settings') }}">
-          <i class="bi bi-gear me-2"></i>Settings & Credentials
-        </a>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'data_page' %}active{% endif %}"
-           href="{{ url_for('data_page') }}">
-          <i class="bi bi-cloud-download me-2"></i>Fetch / Upload Data
-        </a>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'reconcile_page' %}active{% endif %}"
-           href="{{ url_for('reconcile_page') }}">
-          <i class="bi bi-arrow-left-right me-2"></i>Reconciliation
-        </a>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint in ('reports_page','view_report') %}active{% endif %}"
-           href="{{ url_for('reports_page') }}">
-          <i class="bi bi-file-earmark-spreadsheet me-2"></i>Reports & Export
-        </a>
-      </li>
-      <li class="nav-item mt-2">
-        <span class="px-3" style="font-size:.7rem;color:#aaa;letter-spacing:.08em;text-transform:uppercase;">Source Records</span>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'zoho_records' %}active{% endif %}"
-           href="{{ url_for('zoho_records') }}">
-          <i class="bi bi-table me-2"></i>Zoho Books Records
-        </a>
-      </li>
-      <li class="nav-item">
-        <a class="nav-link {% if request.endpoint == 'gstr2b_records' %}active{% endif %}"
-           href="{{ url_for('gstr2b_records') }}">
-          <i class="bi bi-file-earmark-text me-2"></i>GSTR-2B Records
-        </a>
-      </li>
-    </ul>
-    <div class="sidebar-footer px-3 py-3 mt-auto">
-      <small class="text-white-50">Phase 1 · v1.0</small>
-    </div>
-  </nav>
 
-  <!-- Page content -->
-  <div id="page-content-wrapper" class="flex-grow-1">
-    <nav class="navbar topbar px-3">
-      <button class="btn btn-sm btn-outline-secondary" id="sidebarToggle">
+  </nav>
+  <!-- /SIDEBAR -->
+
+  <!-- ════════════════════════════════════════
+       PAGE CONTENT
+  ════════════════════════════════════════ -->
+  <div id="page-content-wrapper">
+
+    <!-- Topbar -->
+    <nav class="topbar">
+      <button id="sidebarToggle" title="Toggle sidebar">
         <i class="bi bi-list"></i>
       </button>
-      <span class="ms-3 fw-semibold text-secondary">{% block page_title %}{% endblock %}</span>
-      <div class="ms-auto d-flex align-items-center gap-2">
-        <span class="badge bg-primary-subtle text-primary">
-          <i class="bi bi-circle-fill text-success me-1" style="font-size:.5rem"></i>Live
+      <span class="topbar-title">{% block page_title %}{% endblock %}</span>
+      <div class="topbar-actions">
+        <span class="topbar-badge-live">
+          <span class="dot"></span>Live
+        </span>
+        <span style="font-size:.78rem;font-weight:700;color:var(--dv-forest);
+                     background:var(--dv-active-bg);padding:.28rem .75rem;
+                     border-radius:99px;letter-spacing:.01em;">
+          DEV<span style="color:var(--dv-lime);">X</span>
         </span>
       </div>
     </nav>
 
-    <main class="content-area p-4">
+    <!-- Flash messages -->
+    <div class="px-4 pt-3">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-          <div class="alert alert-{{ 'danger' if category == 'danger' else ('success' if category == 'success' else ('warning' if category == 'warning' else 'info')) }} alert-dismissible fade show" role="alert">
-            {{ message }}
+          <div class="alert alert-{{ 'danger' if category=='danger' else ('success' if category=='success' else ('warning' if category=='warning' else 'info')) }} alert-dismissible fade show d-flex align-items-start gap-2" role="alert">
+            <i class="bi {% if category=='success' %}bi-check-circle-fill{% elif category=='danger' %}bi-x-circle-fill{% elif category=='warning' %}bi-exclamation-triangle-fill{% else %}bi-info-circle-fill{% endif %} mt-1 flex-shrink-0"></i>
+            <div class="flex-grow-1">{{ message }}</div>
             <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
           </div>
         {% endfor %}
       {% endwith %}
+    </div>
 
+    <!-- Main content -->
+    <main class="content-area">
       {% block content %}{% endblock %}
     </main>
+
   </div>
+  <!-- /PAGE CONTENT -->
+
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>

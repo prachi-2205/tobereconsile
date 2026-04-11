@@ -242,17 +242,27 @@ class ZohoBooksClient:
     def _headers(self) -> Dict[str, str]:
         return {"Authorization": f"Zoho-oauthtoken {self.get_access_token()}"}
 
-    def _get(self, endpoint: str, params: Dict = None) -> Dict:
+    def _get(self, endpoint: str, params: Dict = None, _retries: int = 5) -> Dict:
         import config
-        url  = f"{config.ZOHO_API_BASE}/{endpoint}"
-        resp = requests.get(
-            url,
-            headers = self._headers(),
-            params  = {**(params or {}), "organization_id": self.org_id},
-            timeout = 60,
-        )
-        resp.raise_for_status()
-        return resp.json()
+        url = f"{config.ZOHO_API_BASE}/{endpoint}"
+        for attempt in range(_retries):
+            resp = requests.get(
+                url,
+                headers = self._headers(),
+                params  = {**(params or {}), "organization_id": self.org_id},
+                timeout = 60,
+            )
+            if resp.status_code == 429:
+                wait = 60 * (attempt + 1)   # 60s, 120s, 180s …
+                logger.warning(
+                    "Zoho 429 rate-limit on %s (attempt %d/%d). Waiting %ds…",
+                    endpoint, attempt + 1, _retries, wait,
+                )
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        raise RuntimeError(f"Zoho API rate-limited after {_retries} retries: {endpoint}")
 
     # ── Organisation info ─────────────────────────────────────────────────────
 

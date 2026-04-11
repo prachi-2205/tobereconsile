@@ -75,13 +75,13 @@ def _to_df(rows: List[Dict], number_col: str, date_col: str, is_cdn: bool = Fals
     df["_norm_no"]  = df[number_col].fillna("").apply(
         lambda x: normalize_invoice_no(str(x), is_cdn)
     )
-    df["_txval"] = df["taxable_value"].fillna(0).astype(float)
-    df["_igst"]  = df["igst"].fillna(0).astype(float)
-    df["_cgst"]  = df["cgst"].fillna(0).astype(float)
-    df["_sgst"]  = df["sgst"].fillna(0).astype(float)
-    df["_cess"]  = df["cess"].fillna(0).astype(float)
-    df["_total"] = df["total_value"].fillna(0).astype(float)
-    df["_date"]  = df[date_col].fillna("")
+    df["r_txval"] = df["taxable_value"].fillna(0).astype(float)
+    df["r_igst"]  = df["igst"].fillna(0).astype(float)
+    df["r_cgst"]  = df["cgst"].fillna(0).astype(float)
+    df["r_sgst"]  = df["sgst"].fillna(0).astype(float)
+    df["r_cess"]  = df["cess"].fillna(0).astype(float)
+    df["r_total"] = df["total_value"].fillna(0).astype(float)
+    df["r_date"]  = df[date_col].fillna("")
     df["_used"]  = False  # sentinel to track matched rows
 
     return df
@@ -113,6 +113,108 @@ class ReconciliationEngine:
         self._date_tolerance = config.DATE_TOLERANCE
 
     # ── Public ────────────────────────────────────────────────────────────────
+
+    def run_multi(
+        self,
+        company_gstin: str,
+        ret_periods: List[str],
+        date_from: str = None,
+        date_to: str   = None,
+    ) -> int:
+        """
+        Cross-period reconciliation: pool GSTR-2B from all selected periods and
+        match against ALL Zoho Books records for the GSTIN (no date restriction).
+
+        This resolves the common scenario where a vendor's bill appears in GSTR-2B
+        for Month-A but was booked in Zoho Books in Month-B (e.g. TDS delay, late
+        booking).  Running Month-A and Month-B together produces a single combined
+        run that can match across the boundary.
+
+        The stored ret_period label is the periods joined with '+',
+        e.g. "042025+052025+062025".
+        """
+        period_label = "+".join(ret_periods)
+        logger.info(
+            "Starting multi-period reconciliation: GSTIN=%s  Periods=%s",
+            company_gstin, period_label,
+        )
+
+        # Books: no date restriction so cross-period bills are visible
+        bills_rows   = self.db.get_purchase_bills(company_gstin, date_from, date_to)
+        credits_rows = self.db.get_vendor_credits(company_gstin, date_from, date_to)
+
+        # Pool GSTR-2B across all selected periods
+        gstr2b_inv: List[Dict] = []
+        gstr2b_cdn: List[Dict] = []
+        for period in ret_periods:
+            gstr2b_inv += self.db.get_gstr2b_invoices(company_gstin, period)
+            gstr2b_cdn += self.db.get_gstr2b_cdnr(company_gstin, period)
+
+        logger.info(
+            "Loaded: %d bills, %d credits, %d 2B-inv (%d periods), %d 2B-cdn",
+            len(bills_rows), len(credits_rows),
+            len(gstr2b_inv), len(ret_periods), len(gstr2b_cdn),
+        )
+
+        df_bills   = _to_df(bills_rows,   "bill_number",   "bill_date",    is_cdn=False)
+        df_credits = _to_df(credits_rows, "credit_number", "credit_date",  is_cdn=True)
+        df_2b_inv  = _to_df(gstr2b_inv,   "invoice_number","invoice_date", is_cdn=False)
+        df_2b_cdn  = _to_df(gstr2b_cdn,   "note_number",   "note_date",    is_cdn=True)
+
+        results: List[Dict] = []
+        results += self._flag_duplicates(df_bills,   "bill_number",    "Bills",        company_gstin, period_label)
+        results += self._flag_duplicates(df_credits, "credit_number",  "Credit Notes", company_gstin, period_label)
+        results += self._flag_duplicates(df_2b_inv,  "invoice_number", "2B-Invoices",  company_gstin, period_label)
+        results += self._flag_duplicates(df_2b_cdn,  "note_number",    "2B-CDN",       company_gstin, period_label)
+
+        results += self._reconcile(
+            df_books=df_bills, df_2b=df_2b_inv,
+            company_gstin=company_gstin, ret_period=period_label,
+            trans_type="Invoice",
+            books_no_col="bill_number",   books_date_col="bill_date",
+            gstr2b_no_col="invoice_number", gstr2b_date_col="invoice_date",
+            is_cdn=False,
+        )
+        results += self._reconcile(
+            df_books=df_credits, df_2b=df_2b_cdn,
+            company_gstin=company_gstin, ret_period=period_label,
+            trans_type="Credit Note",
+            books_no_col="credit_number",  books_date_col="credit_date",
+            gstr2b_no_col="note_number",   gstr2b_date_col="note_date",
+            is_cdn=True,
+        )
+
+        counters: Dict[str, int] = {}
+        for row in results:
+            tt = row.get("transaction_type", "")
+            counters[tt] = counters.get(tt, 0) + 1
+            row["serial_no"] = counters[tt]
+
+        status_counts: Dict[str, int] = {}
+        for r in results:
+            s = r.get("status", "")
+            status_counts[s] = status_counts.get(s, 0) + 1
+
+        run_data = {
+            "company_gstin":    company_gstin,
+            "ret_period":       period_label,
+            "total_bills":      len(bills_rows),
+            "total_credits":    len(credits_rows),
+            "total_2b":         len(gstr2b_inv) + len(gstr2b_cdn),
+            "matched":          status_counts.get(MATCHED, 0) + status_counts.get(MATCHED_ROUNDED, 0),
+            "missing_in_2b":    status_counts.get(MISSING_IN_2B, 0),
+            "missing_in_books": status_counts.get(MISSING_IN_BOOKS, 0),
+            "mismatched":       sum(
+                v for k, v in status_counts.items()
+                if k not in (MATCHED, MATCHED_ROUNDED, MISSING_IN_2B, MISSING_IN_BOOKS)
+            ),
+        }
+        run_id = self.db.create_recon_run(run_data)
+        for r in results:
+            r["run_id"] = run_id
+        self.db.bulk_insert_recon_results(results)
+        logger.info("Multi-period reconciliation complete – run_id=%d, %d rows", run_id, len(results))
+        return run_id
 
     def run(
         self,
@@ -343,10 +445,10 @@ class ReconciliationEngine:
             for gi, g_row in enumerate(g_grp.itertuples(index=False)):
                 if g_used[gi]:
                     continue
-                b_txval = float(getattr(b_row, "_txval", 0))
-                g_txval = float(getattr(g_row, "_txval", 0))
-                b_date  = getattr(b_row, "_date", "")
-                g_date  = getattr(g_row, "_date", "")
+                b_txval = float(getattr(b_row, "r_txval", 0))
+                g_txval = float(getattr(g_row, "r_txval", 0))
+                b_date  = getattr(b_row, "r_date", "")
+                g_date  = getattr(g_row, "r_date", "")
                 if (
                     values_match(b_txval, g_txval, self._val_tolerance) and
                     dates_within(b_date, g_date, self._date_tolerance)
@@ -401,19 +503,19 @@ class ReconciliationEngine:
         inv_no_matched: bool = True,
         fuzzy_score: float = 0.0,
     ) -> Dict:
-        b_tx   = round2(getattr(b_row, "_txval", 0))
-        b_igst = round2(getattr(b_row, "_igst",  0))
-        b_cgst = round2(getattr(b_row, "_cgst",  0))
-        b_sgst = round2(getattr(b_row, "_sgst",  0))
-        b_cess = round2(getattr(b_row, "_cess",  0))
-        b_tot  = round2(getattr(b_row, "_total", 0))
+        b_tx   = round2(getattr(b_row, "r_txval", 0))
+        b_igst = round2(getattr(b_row, "r_igst",  0))
+        b_cgst = round2(getattr(b_row, "r_cgst",  0))
+        b_sgst = round2(getattr(b_row, "r_sgst",  0))
+        b_cess = round2(getattr(b_row, "r_cess",  0))
+        b_tot  = round2(getattr(b_row, "r_total", 0))
 
-        g_tx   = round2(getattr(g_row, "_txval", 0))
-        g_igst = round2(getattr(g_row, "_igst",  0))
-        g_cgst = round2(getattr(g_row, "_cgst",  0))
-        g_sgst = round2(getattr(g_row, "_sgst",  0))
-        g_cess = round2(getattr(g_row, "_cess",  0))
-        g_tot  = round2(getattr(g_row, "_total", 0))
+        g_tx   = round2(getattr(g_row, "r_txval", 0))
+        g_igst = round2(getattr(g_row, "r_igst",  0))
+        g_cgst = round2(getattr(g_row, "r_cgst",  0))
+        g_sgst = round2(getattr(g_row, "r_sgst",  0))
+        g_cess = round2(getattr(g_row, "r_cess",  0))
+        g_tot  = round2(getattr(g_row, "r_total", 0))
 
         d_tx   = round2(b_tx   - g_tx)
         d_igst = round2(b_igst - g_igst)
@@ -427,20 +529,21 @@ class ReconciliationEngine:
         b_inv_no = str(getattr(b_row, books_no_col,    "") or "")
         g_inv_no = str(getattr(g_row, gstr2b_no_col,   "") or "")
 
-        # ── Field-by-field match (the 6 key fields) ───────────────────────────
-        # Each field is either matched (True) or mismatched (False)
-        field_match = {
+        # ── Field-by-field match (5 GST-critical fields, excluding Bill Amount) ──
+        # Bill Amount (total_value) is excluded from status determination because
+        # Zoho Books stores net-payable after TDS while GSTR-2B has gross invoice
+        # total — they will systematically differ for TDS-subject vendors.
+        gst_field_match = {
             "Invoice No":   inv_no_matched,
             "Basic Amount": abs(d_tx)   <= tol,
             "IGST":         abs(d_igst) <= tol,
             "CGST":         abs(d_cgst) <= tol,
             "SGST":         abs(d_sgst) <= tol,
-            "Bill Amount":  abs(d_tot)  <= tol,
         }
 
-        matched_fields    = [f for f, v in field_match.items() if v]
-        mismatched_fields = [f for f, v in field_match.items() if not v]
-        match_count       = len(matched_fields)   # out of 6
+        matched_fields    = [f for f, v in gst_field_match.items() if v]
+        mismatched_fields = [f for f, v in gst_field_match.items() if not v]
+        match_count       = len(matched_fields)   # out of 5
 
         # ── Build detailed remarks ─────────────────────────────────────────────
         remarks_parts = []
@@ -478,28 +581,34 @@ class ReconciliationEngine:
                     f"SGST: Books \u20b9{b_sgst:,.2f} vs 2B \u20b9{g_sgst:,.2f} "
                     f"(diff \u20b9{d_sgst:+,.2f})"
                 )
-            elif field == "Bill Amount":
-                remarks_parts.append(
-                    f"Bill Amount: Books \u20b9{b_tot:,.2f} vs 2B \u20b9{g_tot:,.2f} "
-                    f"(diff \u20b9{d_tot:+,.2f})"
-                )
+
+        # Always note Bill Amount if it differs (informational)
+        if abs(d_tot) > tol:
+            remarks_parts.append(
+                f"Bill Amount: Books \u20b9{b_tot:,.2f} vs 2B \u20b9{g_tot:,.2f} "
+                f"(diff \u20b9{d_tot:+,.2f}, likely TDS/cess)"
+            )
 
         remarks = " | ".join(remarks_parts)
 
-        # ── Determine status ──────────────────────────────────────────────────
+        # ── Determine status based on 5 GST-critical fields ───────────────────
         # Check if the only diffs are rounding (> tol but ≤ ₹1)
-        value_diffs      = [abs(d_tx), abs(d_igst), abs(d_cgst), abs(d_sgst), abs(d_tot)]
-        has_any_val_diff = any(v > tol for v in value_diffs)
-        all_rounding     = has_any_val_diff and all(v <= 1.0 for v in value_diffs)
+        gst_diffs        = [abs(d_tx), abs(d_igst), abs(d_cgst), abs(d_sgst)]
+        has_any_val_diff = any(v > tol for v in gst_diffs)
+        all_rounding     = has_any_val_diff and all(v <= 1.0 for v in gst_diffs)
 
-        if match_count == 6:
+        if match_count == 5:
             status  = MATCHED
-            remarks = "All fields match"
+            if abs(d_tot) <= tol:
+                remarks = "All fields match"
+            else:
+                remarks = (f"GST values match | Bill Amount: Books \u20b9{b_tot:,.2f} "
+                           f"vs 2B \u20b9{g_tot:,.2f} (diff \u20b9{d_tot:+,.2f}, likely TDS/cess)")
         elif inv_no_matched and all_rounding:
             status  = MATCHED_ROUNDED
-            remarks = "All values match within \u20b91 rounding | " + remarks
-        elif match_count >= 4:
-            # Majority match (4 or 5 of 6 fields match)
+            remarks = "All GST values match within \u20b91 rounding | " + remarks
+        elif match_count >= 3:
+            # Majority match (3 or 4 of 5 GST fields match)
             status = PARTIAL_MATCH
         elif not inv_no_matched:
             status = INVOICE_NO_MISMATCH
@@ -548,12 +657,12 @@ class ReconciliationEngine:
         company_gstin, ret_period, trans_type,
         books_no_col, books_date_col,
     ) -> Dict:
-        b_tx   = round2(getattr(b_row, "_txval", 0))
-        b_igst = round2(getattr(b_row, "_igst",  0))
-        b_cgst = round2(getattr(b_row, "_cgst",  0))
-        b_sgst = round2(getattr(b_row, "_sgst",  0))
-        b_cess = round2(getattr(b_row, "_cess",  0))
-        b_tot  = round2(getattr(b_row, "_total", 0))
+        b_tx   = round2(getattr(b_row, "r_txval", 0))
+        b_igst = round2(getattr(b_row, "r_igst",  0))
+        b_cgst = round2(getattr(b_row, "r_cgst",  0))
+        b_sgst = round2(getattr(b_row, "r_sgst",  0))
+        b_cess = round2(getattr(b_row, "r_cess",  0))
+        b_tot  = round2(getattr(b_row, "r_total", 0))
         b_date = format_date_display(getattr(b_row, books_date_col, "") or "")
 
         return {
@@ -595,12 +704,12 @@ class ReconciliationEngine:
         company_gstin, ret_period, trans_type,
         gstr2b_no_col, gstr2b_date_col,
     ) -> Dict:
-        g_tx   = round2(getattr(g_row, "_txval", 0))
-        g_igst = round2(getattr(g_row, "_igst",  0))
-        g_cgst = round2(getattr(g_row, "_cgst",  0))
-        g_sgst = round2(getattr(g_row, "_sgst",  0))
-        g_cess = round2(getattr(g_row, "_cess",  0))
-        g_tot  = round2(getattr(g_row, "_total", 0))
+        g_tx   = round2(getattr(g_row, "r_txval", 0))
+        g_igst = round2(getattr(g_row, "r_igst",  0))
+        g_cgst = round2(getattr(g_row, "r_cgst",  0))
+        g_sgst = round2(getattr(g_row, "r_sgst",  0))
+        g_cess = round2(getattr(g_row, "r_cess",  0))
+        g_tot  = round2(getattr(g_row, "r_total", 0))
         g_date = format_date_display(getattr(g_row, gstr2b_date_col, "") or "")
 
         return {

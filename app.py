@@ -24,6 +24,10 @@ from flask import (
 import config
 from src.auth.credential_manager import get_credential_manager
 from src.export.excel_exporter import ExcelExporter
+from src.integrations.gst_compliance import (
+    run_gst_status_check_job,
+    run_return_filing_check_job,
+)
 from src.integrations.gst_portal import (
     GSTPortalClient,
     initiate_gst_login,
@@ -637,33 +641,40 @@ def reconcile_page():
 @app.route("/reconcile/run", methods=["POST"])
 def run_reconciliation():
     company_gstin = request.form.get("company_gstin", "").upper().strip()
-    ret_period    = request.form.get("ret_period", "").strip()
+    ret_periods   = [p.strip() for p in request.form.getlist("ret_period") if p.strip()]
     date_from     = request.form.get("date_from", "").strip() or None
     date_to       = request.form.get("date_to",   "").strip() or None
 
-    if not company_gstin or not ret_period:
-        flash("Company GSTIN and GSTR-2B period are required.", "danger")
+    if not company_gstin or not ret_periods:
+        flash("Company GSTIN and at least one GSTR-2B period are required.", "danger")
         return redirect(url_for("reconcile_page"))
 
-    task_id = f"reco_{company_gstin}_{ret_period}_{datetime.now().strftime('%H%M%S')}"
-    _set_task(task_id, "running", "Running reconciliation…")
+    periods_label = "_".join(ret_periods)
+    task_id = f"reco_{company_gstin}_{periods_label}_{datetime.now().strftime('%H%M%S')}"
+    total   = len(ret_periods)
+    _set_task(task_id, "running", f"Running reconciliation for {total} period(s)…")
 
     def _run():
         try:
             engine = ReconciliationEngine()
-            run_id = engine.run(company_gstin, ret_period, date_from, date_to)
-            db     = get_db()
-            runs   = db.get_recon_runs(company_gstin)
-            run    = next((r for r in runs if r["id"] == run_id), {})
-            _set_task(task_id, "done",
-                      f"Reconciliation complete – run #{run_id}",
-                      result={"run_id": run_id, "summary": run})
+            if len(ret_periods) == 1:
+                run_id = engine.run(company_gstin, ret_periods[0], date_from, date_to)
+                _set_task(task_id, "done",
+                          f"Reconciliation complete – run #{run_id}",
+                          result={"run_ids": [run_id]})
+            else:
+                _set_task(task_id, "running",
+                          f"Pooling GSTR-2B from {total} periods and reconciling…")
+                run_id = engine.run_multi(company_gstin, ret_periods, date_from, date_to)
+                _set_task(task_id, "done",
+                          f"Multi-period reconciliation complete – {total} periods combined, run #{run_id}",
+                          result={"run_ids": [run_id]})
         except Exception as exc:
             logger.exception("Reconciliation failed")
             _set_task(task_id, "error", str(exc))
 
     threading.Thread(target=_run, daemon=True).start()
-    flash(f"Reconciliation started (task {task_id}).", "info")
+    flash(f"Reconciliation started for {total} period(s) (task {task_id}).", "info")
     session["last_recon_task"] = task_id
     return redirect(url_for("reconcile_page"))
 
@@ -899,6 +910,158 @@ def gstr2b_records():
 
 
 # ════════════════════════════════════════════════════════════════════════════
+# Vendor Insights
+# ════════════════════════════════════════════════════════════════════════════
+
+@app.route("/vendor-insights")
+def vendor_insights():
+    db        = get_db()
+    orgs      = db.get_zoho_orgs()
+    sel_gstin = request.args.get("gstin", "").upper().strip()
+
+    # All unique vendors from purchase_bills
+    vendors = db.get_distinct_vendors(sel_gstin or None)
+
+    # Latest GST status per vendor
+    gst_status_rows = db.get_vendor_gst_status_dashboard(sel_gstin or None)
+    gst_map = {r["vendor_gstin"]: r for r in gst_status_rows}
+
+    # Return filing summary
+    return_rows = db.get_vendor_return_summary(sel_gstin or None)
+    return_map  = {r["vendor_gstin"]: r for r in return_rows}
+
+    # Build dashboard rows
+    dashboard = []
+    for v in vendors:
+        gstin = (v.get("vendor_gstin") or "").strip().upper()
+        gs    = gst_map.get(gstin, {})
+        rs    = return_map.get(gstin, {})
+
+        # Determine combined warning
+        gst_warn    = gs.get("warning", "")
+        return_warn = rs.get("pending_count", 0)
+
+        if not gstin:
+            combined_warn = "GST Not Available"
+            warn_level    = "danger"
+        elif gst_warn in ("GST Cancelled",):
+            combined_warn = "GST Cancelled"
+            warn_level    = "danger"
+        elif gst_warn == "GST Suspended":
+            combined_warn = "GST Suspended"
+            warn_level    = "warning"
+        elif gst_warn == "GST API Failed":
+            combined_warn = "GST API Failed"
+            warn_level    = "secondary"
+        elif return_warn and int(return_warn) > 2:
+            combined_warn = f"Multiple Months Pending ({return_warn})"
+            warn_level    = "danger"
+        elif return_warn and int(return_warn) > 0:
+            combined_warn = f"Return Not Filed – {return_warn} Month(s)"
+            warn_level    = "warning"
+        elif gst_warn == "Compliant":
+            combined_warn = "Compliant"
+            warn_level    = "success"
+        else:
+            combined_warn = "Not Checked"
+            warn_level    = "secondary"
+
+        dashboard.append({
+            "vendor_id":          v.get("vendor_id") or "—",
+            "vendor_name":        v.get("vendor_name") or "—",
+            "vendor_gstin":       gstin or "—",
+            "bill_count":         v.get("bill_count", 0),
+            "total_amount":       round(float(v.get("total_amount") or 0), 2),
+            "last_bill_date":     v.get("last_bill_date") or "—",
+            "gst_status":         gs.get("gst_status") or ("Not Available" if not gstin else "Not Checked"),
+            "legal_name":         gs.get("legal_name") or "—",
+            "trade_name":         gs.get("trade_name") or "—",
+            "gst_type":           gs.get("gst_type") or "—",
+            "last_gst_check":     gs.get("checked_at") or "—",
+            "pending_months":     rs.get("pending_detail") or "—",
+            "last_return_check":  rs.get("last_checked") or "—",
+            "warning":            combined_warn,
+            "warn_level":         warn_level,
+        })
+
+    # Summary counts
+    summary = {
+        "total":       len(dashboard),
+        "compliant":   sum(1 for d in dashboard if d["warn_level"] == "success"),
+        "warning":     sum(1 for d in dashboard if d["warn_level"] == "warning"),
+        "danger":      sum(1 for d in dashboard if d["warn_level"] == "danger"),
+        "suspended":   sum(1 for d in dashboard if d["gst_status"] == "Suspended"),
+        "not_checked": sum(1 for d in dashboard if d["warn_level"] == "secondary"),
+    }
+
+    import config as _cfg
+    api_key_set = bool(_cfg.GSTINCHECK_API_KEY)
+
+    from src.scheduler import get_scheduled_jobs
+    scheduled_jobs = get_scheduled_jobs()
+
+    return render_template(
+        "vendor_insights.html",
+        zoho_orgs      = orgs,
+        sel_gstin      = sel_gstin,
+        dashboard      = dashboard,
+        summary        = summary,
+        api_key_set    = api_key_set,
+        scheduled_jobs = scheduled_jobs,
+    )
+
+
+@app.route("/vendor-insights/check-gst-status", methods=["POST"])
+def vi_check_gst_status():
+    body      = request.json or {}
+    sel_gstin = body.get("company_gstin", "").upper().strip()
+    force     = bool(body.get("force", False))
+    task_id   = f"vi_gst_{datetime.now().strftime('%H%M%S')}"
+    _set_task(task_id, "running", "Starting GST status check…")
+
+    def _run():
+        run_gst_status_check_job(
+            company_gstin = sel_gstin or None,
+            task_setter   = _set_task,
+            task_id       = task_id,
+            force         = force,
+        )
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id})
+
+
+@app.route("/vendor-insights/check-return-filing", methods=["POST"])
+def vi_check_return_filing():
+    sel_gstin = request.json.get("company_gstin", "").upper().strip() if request.is_json else ""
+    task_id   = f"vi_returns_{datetime.now().strftime('%H%M%S')}"
+    _set_task(task_id, "running", "Starting return filing check…")
+
+    def _run():
+        run_return_filing_check_job(
+            company_gstin = sel_gstin or None,
+            task_setter   = _set_task,
+            task_id       = task_id,
+        )
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"success": True, "task_id": task_id})
+
+
+@app.route("/vendor-insights/save-api-key", methods=["POST"])
+def vi_save_api_key():
+    key = (request.form.get("api_key") or "").strip()
+    if not key:
+        flash("API key cannot be empty.", "danger")
+        return redirect(url_for("vendor_insights"))
+    _update_env_value("GSTINCHECK_API_KEY", key)
+    import config as _cfg
+    _cfg.GSTINCHECK_API_KEY = key
+    flash("gstincheck.co.in API key saved successfully.", "success")
+    return redirect(url_for("vendor_insights"))
+
+
+# ════════════════════════════════════════════════════════════════════════════
 # API helpers
 # ════════════════════════════════════════════════════════════════════════════
 
@@ -1055,4 +1218,8 @@ def _seed_default_org():
 
 if __name__ == "__main__":
     _seed_default_org()
+    # Start scheduler (skip in debug reload worker)
+    if not config.DEBUG or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        from src.scheduler import init_scheduler
+        init_scheduler(_tasks, _tasks_lock)
     app.run(host=config.HOST, port=config.PORT, debug=config.DEBUG)

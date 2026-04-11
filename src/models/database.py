@@ -222,12 +222,49 @@ CREATE TABLE IF NOT EXISTS fetch_logs (
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS vendor_gst_status_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id          TEXT,
+    company_gstin   TEXT,
+    vendor_id       TEXT,
+    vendor_name     TEXT,
+    vendor_gstin    TEXT NOT NULL,
+    gst_status      TEXT,
+    legal_name      TEXT,
+    trade_name      TEXT,
+    gst_type        TEXT,
+    reg_date        TEXT,
+    last_updated    TEXT,
+    constitution    TEXT,
+    cancel_date     TEXT,
+    address         TEXT,
+    warning         TEXT,
+    api_response    TEXT,
+    checked_at      TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS vendor_return_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id          TEXT,
+    company_gstin   TEXT,
+    vendor_id       TEXT,
+    vendor_gstin    TEXT NOT NULL,
+    financial_year  TEXT,
+    tax_period      TEXT,
+    return_type     TEXT,
+    filing_status   TEXT,
+    filing_date     TEXT,
+    checked_at      TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_bills_gstin      ON purchase_bills(company_gstin);
 CREATE INDEX IF NOT EXISTS idx_bills_vendor     ON purchase_bills(vendor_gstin);
 CREATE INDEX IF NOT EXISTS idx_credits_gstin    ON vendor_credits(company_gstin);
 CREATE INDEX IF NOT EXISTS idx_2b_inv_gstin     ON gstr2b_invoices(company_gstin, ret_period);
 CREATE INDEX IF NOT EXISTS idx_2b_cdn_gstin     ON gstr2b_cdnr(company_gstin, ret_period);
 CREATE INDEX IF NOT EXISTS idx_recon_run        ON recon_results(run_id);
+CREATE INDEX IF NOT EXISTS idx_vgsl_gstin       ON vendor_gst_status_log(vendor_gstin, checked_at);
+CREATE INDEX IF NOT EXISTS idx_vrl_gstin        ON vendor_return_log(vendor_gstin, checked_at);
 """
 
 
@@ -530,6 +567,98 @@ class DatabaseManager:
                 "SELECT * FROM recon_runs WHERE company_gstin=? ORDER BY created_at DESC",
                 (company_gstin,))
         return self.fetchall("SELECT * FROM recon_runs ORDER BY created_at DESC")
+
+    # ── Vendor Insights – GST Status ─────────────────────────────────────────
+
+    def insert_vendor_gst_status(self, data: Dict[str, Any]) -> int:
+        sql = """
+        INSERT INTO vendor_gst_status_log
+            (org_id, company_gstin, vendor_id, vendor_name, vendor_gstin,
+             gst_status, legal_name, trade_name, gst_type, reg_date,
+             last_updated, constitution, cancel_date, address, warning, api_response)
+        VALUES
+            (:org_id, :company_gstin, :vendor_id, :vendor_name, :vendor_gstin,
+             :gst_status, :legal_name, :trade_name, :gst_type, :reg_date,
+             :last_updated, :constitution, :cancel_date, :address, :warning, :api_response)
+        """
+        with self._connect() as conn:
+            cur = conn.execute(sql, data)
+            return cur.lastrowid
+
+    def get_latest_vendor_gst_status(self, vendor_gstin: str) -> Optional[Dict]:
+        return self.fetchone(
+            "SELECT * FROM vendor_gst_status_log WHERE vendor_gstin=? ORDER BY checked_at DESC LIMIT 1",
+            (vendor_gstin,))
+
+    def get_vendor_gst_status_dashboard(self, company_gstin: str = None) -> List[Dict]:
+        """Return latest GST status per unique vendor_gstin for a given company."""
+        where = "WHERE l.company_gstin=?" if company_gstin else ""
+        params = (company_gstin,) if company_gstin else ()
+        sql = f"""
+        SELECT l.*
+        FROM vendor_gst_status_log l
+        INNER JOIN (
+            SELECT vendor_gstin, MAX(checked_at) AS latest
+            FROM vendor_gst_status_log
+            {where}
+            GROUP BY vendor_gstin
+        ) m ON l.vendor_gstin = m.vendor_gstin AND l.checked_at = m.latest
+        ORDER BY l.vendor_name
+        """
+        return self.fetchall(sql, params)
+
+    def get_distinct_vendors(self, company_gstin: str = None) -> List[Dict]:
+        """Aggregate unique vendors from purchase_bills."""
+        where = "WHERE company_gstin=?" if company_gstin else ""
+        params = (company_gstin,) if company_gstin else ()
+        sql = f"""
+        SELECT org_id, company_gstin, vendor_id, vendor_name, vendor_gstin,
+               COUNT(*) AS bill_count,
+               SUM(total_value) AS total_amount,
+               MAX(bill_date) AS last_bill_date
+        FROM purchase_bills
+        {where}
+        GROUP BY vendor_gstin, vendor_name, vendor_id
+        ORDER BY vendor_name
+        """
+        return self.fetchall(sql, params)
+
+    # ── Vendor Insights – Return Filing ───────────────────────────────────────
+
+    def bulk_insert_vendor_return_log(self, rows: List[Dict]):
+        if not rows:
+            return
+        cols = ("org_id", "company_gstin", "vendor_id", "vendor_gstin",
+                "financial_year", "tax_period", "return_type", "filing_status", "filing_date")
+        placeholders = ",".join(["?"] * len(cols))
+        sql = f"INSERT INTO vendor_return_log ({','.join(cols)}) VALUES ({placeholders})"
+        with self._connect() as conn:
+            conn.executemany(sql, [tuple(r.get(c) for c in cols) for r in rows])
+
+    def get_latest_vendor_return_log(self, vendor_gstin: str) -> List[Dict]:
+        return self.fetchall(
+            """SELECT * FROM vendor_return_log WHERE vendor_gstin=?
+               ORDER BY financial_year DESC, tax_period DESC, return_type""",
+            (vendor_gstin,))
+
+    def get_vendor_return_summary(self, company_gstin: str = None) -> List[Dict]:
+        """Return filing summary per vendor: how many months pending."""
+        where = "AND company_gstin=?" if company_gstin else ""
+        params = (company_gstin,) if company_gstin else ()
+        sql = f"""
+        SELECT vendor_gstin,
+               SUM(CASE WHEN filing_status != 'Filed' THEN 1 ELSE 0 END) AS pending_count,
+               GROUP_CONCAT(
+                   CASE WHEN filing_status != 'Filed'
+                        THEN tax_period || '/' || return_type END, ', '
+               ) AS pending_detail,
+               MAX(checked_at) AS last_checked
+        FROM vendor_return_log
+        WHERE checked_at >= datetime('now', '-30 days')
+        {where}
+        GROUP BY vendor_gstin
+        """
+        return self.fetchall(sql, params)
 
     # ── Fetch logs ────────────────────────────────────────────────────────────
 

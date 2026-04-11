@@ -55,7 +55,14 @@ ZOHO_SCOPE       = (
     "ZohoBooks.organizations.READ"
 )
 ZOHO_PAGE_SIZE   = 200          # max items per page
-ZOHO_RATE_LIMIT_SLEEP = 1.2     # seconds between pages
+ZOHO_RATE_LIMIT_SLEEP = 2.5     # seconds between pages (increased to avoid 429)
+
+# ── GST Compliance / Vendor Insights ─────────────────────────────────────────
+GSTINCHECK_API_KEY   = os.getenv("GSTINCHECK_API_KEY", "")
+GSTINCHECK_STATUS_URL  = "https://sheet.gstincheck.co.in/check/{api_key}/{gstin}"
+GSTINCHECK_RETURN_URL  = "https://sheet.gstincheck.co.in/check-return/{api_key}/{gstin}"
+VENDOR_GST_CACHE_HOURS = 24   # skip re-check if checked within this window
+VENDOR_RETURN_MONTHS   = 6    # how many past months to check for return filing
 
 # Primary / default org from env
 DEFAULT_ZOHO_CLIENT_ID     = os.getenv("ZOHO_CLIENT_ID", "")
